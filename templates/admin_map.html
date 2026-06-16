@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Создание схемы парковки</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #1a1a2e; color: #eee; padding: 20px; }
+        .container { max-width: 1200px; margin: 0 auto; }
+        h1 { text-align: center; margin-bottom: 20px; color: #00d9ff; }
+        .toolbar { background: #16213e; padding: 15px; border-radius: 10px; margin-bottom: 20px; display: flex; gap: 15px; flex-wrap: wrap; align-items: center; }
+        .toolbar button, .toolbar select { background: #0f3460; border: none; color: white; padding: 10px 20px; border-radius: 5px; cursor: pointer; }
+        .toolbar button:hover { background: #00d9ff; color: #1a1a2e; }
+        .canvas-container { background: #0f3460; border-radius: 10px; padding: 10px; text-align: center; }
+        canvas { background: #000000; border-radius: 5px; max-width: 100%; cursor: crosshair; }
+        .info { margin-top: 15px; padding: 15px; background: #16213e; border-radius: 10px; }
+        .slots-list { margin-top: 15px; max-height: 300px; overflow-y: auto; background: #16213e; border-radius: 10px; padding: 10px; }
+        .slot-item { background: #0f3460; padding: 8px; margin: 5px 0; border-radius: 5px; display: flex; justify-content: space-between; align-items: center; }
+        .slot-item.selected { background: #00d9ff; color: #1a1a2e; }
+        .slot-item button { background: #e94560; border: none; color: white; padding: 2px 8px; border-radius: 3px; cursor: pointer; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>Создание схемы парковки (привязка слотов)</h1>
+    <div class="toolbar">
+        <label>Камера:</label>
+        <select id="cameraSelect"></select>
+        <button id="loadSlotsBtn">Загрузить слоты</button>
+        <button id="saveMapBtn">💾 Сохранить схему</button>
+        <button id="loadMapBtn">📂 Загрузить схему</button>
+        <label style="margin-left: 20px;">Загрузить видео для этой камеры:</label>
+        <input type="file" id="videoUpload" accept="video/*">
+        <button id="uploadVideoBtn" class="success">📤 Загрузить видео</button>
+        <button id="clearCanvasBtn">🗑️ Очистить всё</button>
+    </div>
+    <div class="canvas-container">
+        <canvas id="mapCanvas" width="800" height="600"></canvas>
+    </div>
+    <div class="info">
+        <p><strong>Инструкция:</strong><br>
+        1) Выберите камеру и нажмите "Загрузить слоты".<br>
+        2) <strong>Выберите слот из списка справа</strong>, затем кликайте на чёрном холсте, чтобы создать полигон для этого слота (завершите Enter/Esc).<br>
+        3) Повторите для каждого слота.<br>
+        4) Сохраните схему – она будет привязана к камере.</p>
+    </div>
+    <div class="slots-list">
+        <h3>Слоты камеры:</h3>
+        <div id="slotsContainer"></div>
+    </div>
+</div>
+<script>
+    const canvas = document.getElementById('mapCanvas');
+    const ctx = canvas.getContext('2d');
+    let polygonsOnMap = [];
+    let currentSlotId = null;
+    let currentPolygonPoints = [];
+    let allSlots = [];
+
+    function drawBackground() {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    function drawCanvas() {
+        drawBackground();
+        polygonsOnMap.forEach(poly => {
+            if (poly.points.length < 3) return;
+            ctx.beginPath();
+            ctx.moveTo(poly.points[0].x, poly.points[0].y);
+            for (let i=1; i<poly.points.length; i++) ctx.lineTo(poly.points[i].x, poly.points[i].y);
+            ctx.closePath();
+            ctx.strokeStyle = '#00ff00';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.fillStyle = 'rgba(0,255,0,0.2)';
+            ctx.fill();
+            const center = poly.points.reduce((s,p)=> ({x: s.x+p.x, y: s.y+p.y}), {x:0,y:0});
+            center.x /= poly.points.length; center.y /= poly.points.length;
+            ctx.fillStyle = '#00ff00';
+            ctx.font = 'bold 14px Arial';
+            ctx.fillText(poly.slot_id, center.x-8, center.y-8);
+        });
+        if (currentPolygonPoints.length > 0 && currentSlotId !== null) {
+            ctx.beginPath();
+            ctx.moveTo(currentPolygonPoints[0].x, currentPolygonPoints[0].y);
+            for (let i=1; i<currentPolygonPoints.length; i++) ctx.lineTo(currentPolygonPoints[i].x, currentPolygonPoints[i].y);
+            ctx.strokeStyle = '#ffaa00';
+            ctx.stroke();
+            currentPolygonPoints.forEach(p => {
+                ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, 2*Math.PI); ctx.fillStyle='#ffaa00'; ctx.fill();
+            });
+        }
+    }
+
+    async function loadCameras() {
+        const resp = await fetch('/api/cameras');
+        const cameras = await resp.json();
+        const select = document.getElementById('cameraSelect');
+        select.innerHTML = '';
+        cameras.forEach(cam => {
+            const option = document.createElement('option');
+            option.value = cam.id;
+            option.textContent = `${cam.name} (${cam.id})`;
+            select.appendChild(option);
+        });
+    }
+
+    document.getElementById('loadSlotsBtn').addEventListener('click', async () => {
+        const cameraId = document.getElementById('cameraSelect').value;
+        if (!cameraId) return;
+        const resp = await fetch(`/api/slots?camera_id=${cameraId}`);
+        const slots = await resp.json();
+        allSlots = slots;
+        const container = document.getElementById('slotsContainer');
+        container.innerHTML = '';
+        slots.forEach(slot => {
+            const div = document.createElement('div');
+            div.className = 'slot-item';
+            div.dataset.id = slot.id;
+            div.innerHTML = `<span>Место #${slot.id}</span><button onclick="selectSlot(${slot.id})">Выбрать</button>`;
+            container.appendChild(div);
+        });
+        if (slots.length === 0) alert('Нет размеченных слотов для этой камеры. Сначала сделайте разметку на кадре камеры (/admin).');
+    });
+
+    window.selectSlot = (id) => {
+        currentSlotId = id;
+        document.querySelectorAll('.slot-item').forEach(el => el.classList.remove('selected'));
+        const selectedDiv = document.querySelector(`.slot-item[data-id='${id}']`);
+        if (selectedDiv) selectedDiv.classList.add('selected');
+        alert(`Выбран слот #${id}. Теперь рисуйте его полигон на схеме.`);
+    };
+
+    canvas.addEventListener('click', (e) => {
+        if (currentSlotId === null) { alert('Сначала выберите слот из списка'); return; }
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        let x = (e.clientX - rect.left) * scaleX;
+        let y = (e.clientY - rect.top) * scaleY;
+        x = Math.min(canvas.width, Math.max(0, x));
+        y = Math.min(canvas.height, Math.max(0, y));
+        currentPolygonPoints.push({x, y});
+        drawCanvas();
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === 'Escape') {
+            if (currentPolygonPoints.length >= 3 && currentSlotId !== null) {
+                polygonsOnMap.push({ slot_id: currentSlotId, points: [...currentPolygonPoints] });
+                currentPolygonPoints = [];
+                drawCanvas();
+                alert(`Полигон для слота #${currentSlotId} добавлен`);
+            } else {
+                currentPolygonPoints = [];
+                drawCanvas();
+            }
+        }
+    });
+
+    document.getElementById('saveMapBtn').addEventListener('click', async () => {
+        const cameraId = document.getElementById('cameraSelect').value;
+        if (!cameraId) { alert('Выберите камеру'); return; }
+        if (polygonsOnMap.length === 0) { alert('Нет нарисованных полигонов'); return; }
+        const camerasResp = await fetch('/api/cameras');
+        const cameras = await camerasResp.json();
+        const camera = cameras.find(c => c.id == cameraId);
+        if (!camera) { alert('Камера не найдена'); return; }
+        const payload = {
+            camera_name: camera.name,
+            image_data: "",
+            polygons: polygonsOnMap.map(p => ({ slot_id: p.slot_id, points: p.points })),
+            ref_width: canvas.width,
+            ref_height: canvas.height
+        };
+        const resp = await fetch('/api/save_map', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const result = await resp.json();
+        alert(result.success ? 'Схема сохранена' : 'Ошибка: ' + (result.message || ''));
+    });
+
+    document.getElementById('loadMapBtn').addEventListener('click', async () => {
+        const cameraId = document.getElementById('cameraSelect').value;
+        if (!cameraId) return;
+        const camerasResp = await fetch('/api/cameras');
+        const cameras = await camerasResp.json();
+        const camera = cameras.find(c => c.id == cameraId);
+        if (!camera) return;
+        const resp = await fetch('/api/load_map', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ camera_name: camera.name })
+        });
+        const data = await resp.json();
+        if (data.success) {
+            canvas.width = data.ref_width;
+            canvas.height = data.ref_height;
+            polygonsOnMap = data.polygons.map(p => ({ slot_id: p.slot_id, points: p.points }));
+            drawCanvas();
+            alert('Схема загружена');
+        } else {
+            alert('Ошибка загрузки: ' + (data.error || ''));
+        }
+    });
+
+    document.getElementById('clearCanvasBtn').addEventListener('click', () => {
+        polygonsOnMap = [];
+        currentPolygonPoints = [];
+        currentSlotId = null;
+        drawCanvas();
+        alert('Все полигоны удалены');
+    });
+    document.getElementById('uploadVideoBtn').addEventListener('click', async () => {
+        const file = document.getElementById('videoUpload').files[0];
+        if (!file) {
+            alert('Выберите видеофайл');
+            return;
+        }
+        const cameraId = document.getElementById('cameraSelect').value;
+        if (!cameraId) {
+            alert('Сначала выберите камеру');
+            return;
+        }
+        const formData = new FormData();
+        formData.append('video', file);
+        formData.append('camera_id', cameraId);
+        const resp = await fetch('/upload', { method: 'POST', body: formData });
+        const result = await resp.json();
+        if (result.status === 'ok' || result.status === 'warning') {
+            alert(`Видео успешно загружено для камеры ${cameraId}`);
+        } else {
+            alert('Ошибка загрузки: ' + (result.message || ''));
+        }
+    });
+    drawCanvas();
+    loadCameras();
+</script>
+</body>
+</html>

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Умная парковка - поиск свободных мест</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #1a1a2e; color: #eee; padding: 20px; }
+        .container { max-width: 1200px; margin: 0 auto; }
+        h1 { text-align: center; margin-bottom: 20px; color: #00d9ff; }
+        .toolbar { background: #16213e; padding: 15px; border-radius: 10px; margin-bottom: 20px; display: flex; gap: 15px; flex-wrap: wrap; align-items: center; }
+        .toolbar select, .toolbar button, .toolbar input { background: #0f3460; border: none; color: white; padding: 10px 20px; border-radius: 5px; cursor: pointer; }
+        .toolbar button:hover { background: #00d9ff; color: #1a1a2e; }
+        .toolbar input { cursor: text; width: 80px; }
+        .canvas-container { background: #0f3460; border-radius: 10px; padding: 10px; text-align: center; }
+        canvas { max-width: 100%; border-radius: 5px; }
+        .info { margin-top: 15px; padding: 15px; background: #16213e; border-radius: 10px; text-align: center; }
+        .free-count { font-size: 1.5em; color: #00ff00; }
+        .status-msg { margin-top: 10px; color: #00d9ff; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>🅿️ Поиск свободных парковочных мест</h1>
+    <div class="toolbar">
+        <label>Выберите парковку:</label>
+        <select id="cameraSelect"></select>
+        <label>Кадров для анализа:</label>
+        <input type="number" id="framesLimit" value="150" min="10" max="500" step="10">
+        <button id="refreshBtn">Обновить (анализ видео)</button>
+    </div>
+    <div class="canvas-container">
+        <canvas id="mapCanvas" width="800" height="600"></canvas>
+    </div>
+    <div class="info">
+        <p>Свободных мест: <span id="freeCount" class="free-count">0</span></p>
+        <p>Последнее обновление: <span id="updateTime">—</span></p>
+        <div id="statusMsg" class="status-msg"></div>
+    </div>
+</div>
+<script>
+    let currentCameraId = null;
+
+    async function loadCameras() {
+        try {
+            const resp = await fetch('/api/cameras');
+            if (!resp.ok) throw new Error('Ошибка загрузки камер');
+            const cameras = await resp.json();
+            const select = document.getElementById('cameraSelect');
+            select.innerHTML = '';
+            if (cameras.length === 0) {
+                select.innerHTML = '<option>Нет камер</option>';
+                return;
+            }
+            cameras.forEach(cam => {
+                const option = document.createElement('option');
+                option.value = cam.id;
+                option.textContent = `${cam.name} (id:${cam.id})`;
+                select.appendChild(option);
+            });
+            currentCameraId = cameras[0].id;
+            await loadMap(currentCameraId);
+        } catch (err) {
+            console.error(err);
+            document.getElementById('statusMsg').innerText = 'Ошибка загрузки камер: ' + err.message;
+        }
+    }
+
+    async function loadMap(cameraId) {
+        try {
+            const resp = await fetch(`/api/map/${cameraId}`);
+            if (!resp.ok) {
+                if (resp.status === 404) {
+                    document.getElementById('statusMsg').innerText = 'Схема для этой парковки ещё не создана администратором.';
+                } else {
+                    document.getElementById('statusMsg').innerText = 'Ошибка загрузки схемы.';
+                }
+                return;
+            }
+            const data = await resp.json();
+            drawMap(data);
+            const free = data.polygons.filter(p => p.status === 'free').length;
+            document.getElementById('freeCount').innerText = free;
+            document.getElementById('updateTime').innerText = new Date().toLocaleTimeString();
+            document.getElementById('statusMsg').innerText = 'Схема загружена.';
+        } catch (err) {
+            console.error(err);
+            document.getElementById('statusMsg').innerText = 'Ошибка загрузки схемы: ' + err.message;
+        }
+    }
+
+    function drawMap(data) {
+        const canvas = document.getElementById('mapCanvas');
+        const ctx = canvas.getContext('2d');
+        canvas.width = data.ref_width;
+        canvas.height = data.ref_height;
+        if (data.image_data && data.image_data !== "") {
+            const img = new Image();
+            img.onload = () => {
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                drawPolygons(ctx, data);
+            };
+            img.src = data.image_data;
+        } else {
+            ctx.fillStyle = '#000000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            drawPolygons(ctx, data);
+        }
+    }
+
+    function drawPolygons(ctx, data) {
+        data.polygons.forEach(poly => {
+            if (poly.points.length < 3) return;
+            const color = poly.status === 'free' ? '#00ff00' : '#ff0000';
+            ctx.beginPath();
+            ctx.moveTo(poly.points[0].x, poly.points[0].y);
+            for (let i=1; i<poly.points.length; i++) ctx.lineTo(poly.points[i].x, poly.points[i].y);
+            ctx.closePath();
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.fillStyle = color + '40';
+            ctx.fill();
+            const center = poly.points.reduce((s,p)=> ({x: s.x+p.x, y: s.y+p.y}), {x:0,y:0});
+            center.x /= poly.points.length; center.y /= poly.points.length;
+            ctx.fillStyle = color;
+            ctx.font = 'bold 14px Arial';
+            ctx.fillText(poly.slot_id, center.x-8, center.y-8);
+        });
+    }
+
+    async function analyzeAndRefresh() {
+        if (!currentCameraId) {
+            alert('Сначала выберите камеру');
+            return;
+        }
+        const framesLimit = document.getElementById('framesLimit').value;
+        const statusDiv = document.getElementById('statusMsg');
+        statusDiv.innerText = 'Анализ видео... подождите';
+        try {
+            const formData = new FormData();
+            formData.append('camera_id', currentCameraId);
+            formData.append('frames_limit', framesLimit);
+            const resp = await fetch('/api/analyze_video', {
+                method: 'POST',
+                body: formData
+            });
+            if (!resp.ok) {
+                const errorText = await resp.text();
+                statusDiv.innerText = 'Ошибка: ' + errorText;
+                return;
+            }
+            const data = await resp.json();
+            drawMap(data);
+            const free = data.polygons.filter(p => p.status === 'free').length;
+            document.getElementById('freeCount').innerText = free;
+            document.getElementById('updateTime').innerText = new Date().toLocaleTimeString();
+            statusDiv.innerText = 'Анализ завершён, схема обновлена';
+            setTimeout(() => { if(statusDiv.innerText === 'Анализ завершён, схема обновлена') statusDiv.innerText = ''; }, 3000);
+        } catch (err) {
+            statusDiv.innerText = 'Ошибка: ' + err.message;
+        }
+    }
+
+    document.getElementById('cameraSelect').addEventListener('change', (e) => {
+        currentCameraId = parseInt(e.target.value);
+        loadMap(currentCameraId);
+    });
+    document.getElementById('refreshBtn').addEventListener('click', analyzeAndRefresh);
+
+    loadCameras();
+</script>
+</body>
+</html>

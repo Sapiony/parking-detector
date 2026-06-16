@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Разметка парковочных мест на кадре камеры</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background: #1a1a2e; color: #eee; padding: 20px; }
+        .container { max-width: 1200px; margin: 0 auto; }
+        h1 { text-align: center; margin-bottom: 20px; color: #00d9ff; }
+        .toolbar { background: #16213e; padding: 15px; border-radius: 10px; margin-bottom: 20px; display: flex; gap: 15px; flex-wrap: wrap; align-items: center; }
+        .toolbar button, .toolbar input { background: #0f3460; border: none; color: white; padding: 10px 20px; border-radius: 5px; cursor: pointer; }
+        .toolbar button:hover { background: #00d9ff; color: #1a1a2e; }
+        .canvas-container { background: #0f3460; border-radius: 10px; padding: 10px; text-align: center; }
+        canvas { background: #2c3e66; border-radius: 5px; max-width: 100%; cursor: crosshair; }
+        .info { margin-top: 15px; padding: 15px; background: #16213e; border-radius: 10px; }
+        .slots-list { margin-top: 15px; max-height: 300px; overflow-y: auto; background: #16213e; border-radius: 10px; padding: 10px; }
+        .slot-item { background: #0f3460; padding: 8px; margin: 5px 0; border-radius: 5px; display: flex; justify-content: space-between; }
+        .slot-item button { background: #e94560; border: none; color: white; padding: 2px 8px; border-radius: 3px; cursor: pointer; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>Разметка парковочных мест на кадре камеры</h1>
+    <div class="toolbar">
+        <label>Камера:</label>
+        <input type="text" id="cameraName" placeholder="Название камеры" value="parking_cam_1">
+        <label>Загрузить кадр:</label>
+        <input type="file" id="imageUpload" accept="image/*">
+        <button id="saveBtn">Сохранить разметку (слоты)</button>
+        <button id="loadBtn">Загрузить разметку</button>
+        <button id="clearBtn">Очистить всё</button>
+    </div>
+    <div class="canvas-container">
+        <canvas id="canvas" width="800" height="600"></canvas>
+    </div>
+    <div class="info">
+        <p>Инструкция: кликайте по углам парковочного места (по часовой стрелке). Нажмите Enter или Esc, чтобы завершить полигон.</p>
+    </div>
+    <div class="slots-list">
+        <h3>Список мест</h3>
+        <div id="slotsContainer"></div>
+    </div>
+</div>
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    let img = new Image();
+    let polygons = [];
+    let currentPolygon = [];
+    let nextId = 1;
+
+    function drawCanvas() {
+        if (img.src) {
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        } else {
+            ctx.fillStyle = '#2c3e66';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+        }
+        polygons.forEach(poly => {
+            if (poly.points.length < 3) return;
+            ctx.beginPath();
+            ctx.moveTo(poly.points[0].x, poly.points[0].y);
+            for (let i=1; i<poly.points.length; i++) ctx.lineTo(poly.points[i].x, poly.points[i].y);
+            ctx.closePath();
+            ctx.strokeStyle = '#00ff00';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.fillStyle = 'rgba(0,255,0,0.15)';
+            ctx.fill();
+            let cx = poly.points.reduce((s,p)=>s+p.x,0)/poly.points.length;
+            let cy = poly.points.reduce((s,p)=>s+p.y,0)/poly.points.length;
+            ctx.fillStyle = '#00ff00';
+            ctx.fillText(poly.id, cx-8, cy-8);
+        });
+        if (currentPolygon.length > 0) {
+            ctx.beginPath();
+            ctx.moveTo(currentPolygon[0].x, currentPolygon[0].y);
+            for (let i=1; i<currentPolygon.length; i++) ctx.lineTo(currentPolygon[i].x, currentPolygon[i].y);
+            ctx.strokeStyle = '#ffaa00';
+            ctx.stroke();
+            currentPolygon.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, 2*Math.PI); ctx.fillStyle='#ffaa00'; ctx.fill(); });
+        }
+    }
+
+    canvas.addEventListener('click', (e) => {
+        if (!img.src) { alert('Загрузите изображение'); return; }
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width / rect.width;
+        const scaleY = canvas.height / rect.height;
+        let x = (e.clientX - rect.left) * scaleX;
+        let y = (e.clientY - rect.top) * scaleY;
+        x = Math.min(canvas.width, Math.max(0, x));
+        y = Math.min(canvas.height, Math.max(0, y));
+        currentPolygon.push({x, y});
+        drawCanvas();
+    });
+
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === 'Escape') {
+            if (currentPolygon.length >= 3) {
+                polygons.push({ id: nextId++, points: [...currentPolygon] });
+                currentPolygon = [];
+                drawCanvas();
+                updateSlotsList();
+            } else {
+                currentPolygon = [];
+                drawCanvas();
+            }
+        }
+    });
+
+    function updateSlotsList() {
+        const container = document.getElementById('slotsContainer');
+        container.innerHTML = '';
+        polygons.forEach(p => {
+            const div = document.createElement('div');
+            div.className = 'slot-item';
+            div.innerHTML = `<span>Место #${p.id} (${p.points.length} точек)</span><button onclick="deleteSlot(${p.id})">Удалить</button>`;
+            container.appendChild(div);
+        });
+    }
+
+    window.deleteSlot = (id) => {
+        polygons = polygons.filter(p => p.id !== id);
+        drawCanvas();
+        updateSlotsList();
+    };
+
+    document.getElementById('imageUpload').addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (file) {
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                img.onload = () => {
+                    canvas.width = img.width;
+                    canvas.height = img.height;
+                    drawCanvas();
+                };
+                img.src = event.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+    });
+
+    document.getElementById('saveBtn').addEventListener('click', async () => {
+        const cameraName = document.getElementById('cameraName').value;
+        if (!cameraName) { alert('Введите название камеры'); return; }
+        const payload = {
+            camera_name: cameraName,
+            polygons: polygons.map(p => ({
+                id: p.id,
+                points: p.points,
+                ref_width: canvas.width,
+                ref_height: canvas.height
+            }))
+        };
+        const resp = await fetch('/api/save_marking', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const result = await resp.json();
+        alert(result.message || (result.success ? 'Сохранено' : 'Ошибка'));
+    });
+
+    document.getElementById('loadBtn').addEventListener('click', async () => {
+        const cameraName = document.getElementById('cameraName').value;
+        if (!cameraName) { alert('Введите название камеры'); return; }
+        const resp = await fetch('/api/load_marking', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ camera_name: cameraName })
+        });
+        const data = await resp.json();
+        if (data.success && data.slots) {
+            polygons = data.slots.map(s => ({ id: s.id, points: s.points }));
+            nextId = Math.max(...polygons.map(p=>p.id), 0)+1;
+            drawCanvas();
+            updateSlotsList();
+            alert(`Загружено ${polygons.length} мест`);
+        } else {
+            alert('Ошибка загрузки: '+data.error);
+        }
+    });
+
+    document.getElementById('clearBtn').addEventListener('click', () => {
+        polygons = [];
+        currentPolygon = [];
+        nextId = 1;
+        drawCanvas();
+        updateSlotsList();
+    });
+</script>
+</body>
+</html>
